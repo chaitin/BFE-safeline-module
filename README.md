@@ -17,7 +17,7 @@ Go 不会继承依赖模块的 replace，因此在 BFE 主工程中先添加与�
 
 ```sh
 go mod edit -replace=github.com/chaitin/t1k-go=github.com/sanWenyua/t1k-go@v0.0.0-20261202103820-7cf542cd4917
-go get github.com/chaitin/BFE-safeline-module@codex/fix-sdk-lifecycle
+go get github.com/chaitin/BFE-safeline-module/mod_safeline_waf_detection@codex/fix-sdk-lifecycle
 ```
 
 在 BFE 的模块注册文件中增加 import，并把模块实例添加到 moduleList：
