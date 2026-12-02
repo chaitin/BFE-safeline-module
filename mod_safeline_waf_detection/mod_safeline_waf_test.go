@@ -92,6 +92,50 @@ func TestWriteDetectionRequestRetainsDecodedChunkedBody(t *testing.T) {
 	}
 }
 
+func TestWriteDetectionRequestPreservesOriginalTargetAfterRewrite(t *testing.T) {
+	for _, test := range []struct {
+		name, method, target, wantURI, wantHost string
+	}{
+		{"path and query", "GET", "/public?token=secret", "/public?token=secret", "rewritten.example"},
+		{"escaped path and query", "POST", "/original%2Fpath?token=a%2Bb", "/original%2Fpath?token=a%2Bb", "rewritten.example"},
+		{"absolute target", "GET", "http://original.example/public?token=secret", "/public?token=secret", "original.example"},
+		{"asterisk target", "OPTIONS", "*", "*", "rewritten.example"},
+		{"CONNECT authority", "CONNECT", "original.example:443", "/", "original.example:443"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			req := adapterRequest("body")
+			rewritten, _ := url.Parse("/internal?new=value")
+			req.HttpRequest.Method = test.method
+			req.HttpRequest.RequestURI = test.target
+			req.HttpRequest.URL = rewritten
+			req.HttpRequest.Host = "rewritten.example"
+			wrapped, err := WriteDetectionRequest(req, bytes.NewBufferString("body"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			header, err := wrapped.Header()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf("%s %s HTTP/2.0\r\nHost: %s\r\n", test.method, test.wantURI, test.wantHost)
+			if !bytes.HasPrefix(header, []byte(want)) {
+				t.Fatalf("header=%q, want prefix %q", header, want)
+			}
+			if req.HttpRequest.URL != rewritten || rewritten.RequestURI() != "/internal?new=value" || req.HttpRequest.RequestURI != test.target {
+				t.Fatal("detection changed the request used for business forwarding")
+			}
+		})
+	}
+}
+
+func TestWriteDetectionRequestRejectsInvalidOriginalTarget(t *testing.T) {
+	req := adapterRequest("")
+	req.HttpRequest.RequestURI = "/bad%zz"
+	if _, err := WriteDetectionRequest(req, new(bytes.Buffer), nil); err == nil {
+		t.Fatal("invalid original target was replaced by the valid rewritten URL")
+	}
+}
+
 type adapterWAFState struct {
 	active    int64
 	created   int64
@@ -324,20 +368,28 @@ func TestInitWarmsEveryConfiguredConnection(t *testing.T) {
 		}
 	}
 }
-func TestInitFailsWhenDetectorCannotBeConnected(t *testing.T) {
+func TestInitContinuesWithoutWAFFilterWhenDetectorCannotBeConnected(t *testing.T) {
 	m := NewModuleSafelineWaf()
 	t.Cleanup(func() {
 		if m.logger != nil {
 			m.logger.log.Close()
 		}
 	})
-	if err := m.Init(bfe_module.NewBfeCallbacks(), web_monitor.NewWebHandlers(), adapterConfig(t, "missing-port", 2)); err == nil {
-		t.Fatal("startup succeeded without connecting to detector")
+	callbacks := bfe_module.NewBfeCallbacks()
+	if err := m.Init(callbacks, web_monitor.NewWebHandlers(), adapterConfig(t, "missing-port", 2)); err != nil {
+		t.Fatalf("detector failure must not prevent BFE startup: %v", err)
 	}
 	if m.snServer == nil {
 		t.Fatal("expected lazy SDK creation before failed warmup")
 	}
 	if _, err := m.snServer.GetConn(); !errors.Is(err, t1k.ErrClosed) {
 		t.Fatalf("SDK left open after failed warmup: %v", err)
+	}
+	action, response := callbacks.GetHandlerList(bfe_module.HandleAfterLocation).FilterRequest(adapterRequest(""))
+	if action != bfe_module.BfeHandlerGoOn || response != nil {
+		t.Fatalf("request without WAF should continue: action=%d response=%+v", action, response)
+	}
+	if total := m.detectData.detail.ReqTotalCount.Get(); total != 0 {
+		t.Fatalf("WAF callback was registered after failed startup: handled %d requests", total)
 	}
 }

@@ -67,7 +67,7 @@ func (m *ModuleSafelineWaf) Init(cbs *bfe_module.BfeCallbacks, whs *web_monitor.
 	// init go snserver (detect server)
 	if m.snServer, err = t1k.NewWithPoolSize(m.conf.Basic.SafelineAddress, m.conf.Basic.DetectConn); err != nil {
 		m.logger.log.Error("[Error] Can't init waf module, connect error: %s", err.Error())
-		return err
+		return nil
 	}
 	m.snServer.SetHeartbeatEnabled(!m.conf.Basic.DisableHeartbeat)
 	// Preserve eager startup: establish every configured connection before
@@ -78,7 +78,9 @@ func (m *ModuleSafelineWaf) Init(cbs *bfe_module.BfeCallbacks, whs *web_monitor.
 	if err != nil {
 		_ = m.snServer.Shutdown(context.Background())
 		m.logger.log.Error("[Error] Can't init waf module, connect error: %s", err.Error())
-		return err
+		// Preserve startup fail-open: do not register WAF callbacks when the
+		// detector is unavailable, but allow BFE's other modules to start.
+		return nil
 	}
 	m.logger.log.Info("module safeline init with %d detection connection", m.conf.Basic.DetectConn)
 

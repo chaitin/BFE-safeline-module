@@ -6,7 +6,9 @@ import (
 	"io/ioutil"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/bfenetworks/bfe/bfe_basic"
 	"github.com/chaitin/t1k-go/detection"
@@ -19,6 +21,24 @@ func WriteDetectionRequest(req *bfe_basic.Request, reqBody *bytes.Buffer, _ *byt
 		return nil, fmt.Errorf("missing BFE request or body buffer")
 	}
 	incoming := req.HttpRequest
+	// Match the original http.ReadRequest adaptation: detect the client's
+	// request target even if an earlier BFE filter has rewritten incoming.URL.
+	rawURL := incoming.RequestURI
+	justAuthority := incoming.Method == http.MethodConnect && !strings.HasPrefix(rawURL, "/")
+	if justAuthority {
+		rawURL = "http://" + rawURL
+	}
+	requestURL, err := url.ParseRequestURI(rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse original request URI: %w", err)
+	}
+	if justAuthority {
+		requestURL.Scheme = ""
+	}
+	host := requestURL.Host
+	if host == "" {
+		host = incoming.Host
+	}
 	headers := http.Header(incoming.Header).Clone()
 	if headers == nil {
 		headers = make(http.Header)
@@ -27,11 +47,10 @@ func WriteDetectionRequest(req *bfe_basic.Request, reqBody *bytes.Buffer, _ *byt
 	if reqBody.Len() > 0 || incoming.ContentLength != 0 || len(incoming.TransferEncoding) > 0 {
 		headers.Set("Content-Length", strconv.Itoa(reqBody.Len()))
 	}
-	requestURL := *incoming.URL
 	realReq := &http.Request{
-		Method: incoming.Method, URL: &requestURL, Proto: incoming.Proto,
+		Method: incoming.Method, URL: requestURL, Proto: incoming.Proto,
 		ProtoMajor: incoming.ProtoMajor, ProtoMinor: incoming.ProtoMinor,
-		Host: incoming.Host, Header: headers, RemoteAddr: incoming.RemoteAddr,
+		Host: host, Header: headers, RemoteAddr: incoming.RemoteAddr,
 		RequestURI: incoming.RequestURI, ContentLength: int64(reqBody.Len()),
 		Body: ioutil.NopCloser(bytes.NewReader(reqBody.Bytes())),
 	}
