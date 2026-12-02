@@ -1,46 +1,102 @@
 # BFE-safeline-module
-The WAF detection plugin for BFE
-在 BFE（基于百度的 7 层负载均衡）上使用的对接 Chaitin Safeline WAF 的插件，用于检测和拦截恶意请求。
 
-触发拦截时，会直接返回 HTTP 403 状态码（默认配置），响应内容为 `safeline-event-id: f3a3406c8fa04818ab96c2f2aaaf364e`, 该字段可以用于WAF 上「攻击检测日志」的日志分析。
+BFE 的 Chaitin SafeLine WAF 请求检测模块。SDK 通过 Go Modules 引用 t1k-go，
+本仓库只保留 BFE 请求适配、配置、监控和阻断响应，不再内嵌 SDK 副本。
 
-当前不支持响应检测以及日志中展示目的 IP 与目的端口。
 ## 依赖要求
+
+- Go 1.17 及以上版本
 - BFE v1.2.0 及以上版本
+- t1k-go 版本以本仓库 go.mod 为准；修复完成但尚未发布 tag 时固定到修复提交的伪版本
 
-## 配置文件
+## 通过 Go Modules 接入 BFE
+
+正式 tag 发布前，当前 SDK 修复位于个人 fork，保留官方 module path。
+Go 不会继承依赖模块的 replace，因此在 BFE 主工程中先添加与本仓库 go.mod
+相同的 t1k-go 远端替换规则，再引入本模块：
+
+```sh
+go mod edit -replace=github.com/chaitin/t1k-go=github.com/sanWenyua/t1k-go@v0.0.0-20261202103820-7cf542cd4917
+go get github.com/chaitin/BFE-safeline-module@codex/fix-sdk-lifecycle
 ```
+
+在 BFE 的模块注册文件中增加 import，并把模块实例添加到 moduleList：
+
+```go
+import safeline "github.com/chaitin/BFE-safeline-module/mod_safeline_waf_detection"
+
+// 在 moduleList 中添加：
+safeline.NewModuleSafelineWaf()
+```
+
+将 mod_safeline_waf_detection.conf 放入
+BFE 的 conf/mod_safeline_waf_detection/ 目录并填写 SafelineAddress，
+在 BFE 的 conf/bfe.conf 的 Server 配置中启用：
+
+```ini
+Modules = mod_safeline_waf_detection
+```
+
+然后正常构建 BFE。依赖由 BFE 主工程的 go.mod/go.sum 解析，使用 vendor 的工程需重新生成 vendor。
+
+也可以继续复制 mod_safeline_waf_detection 目录到 BFE 的 bfe_modules 目录，
+使用原有本地 import 路径注册；这种接入方式需要在 BFE 主工程中另行添加
+本仓库 go.mod 指定的 t1k-go 版本和上述远端替换规则，复制插件源码本身不会复制根目录的依赖声明。
+
+官方修复 tag 发布后，在 BFE 主工程移除 t1k-go 的 replace 并升级到该 tag；
+本仓库的 go.mod/go.sum 也应同步更新。当前固定提交用于本轮后续测试，不自动追随 fork 分支。
+如果 tag 仍发布在个人 fork，则更新上述 replace 的 fork 版本，并同步更新本仓库依赖。
+
+## 配置
+
+```ini
 [basic]
-# 127.0.0.1:8000
-SafelineAddress=""
+SafelineAddress="127.0.0.1:8000"
 
-# detect time out limit Default: 3
-# ReqTimeout=""      
+# 检测总超时，单位毫秒，默认 60000；不包含调用 SDK 前的客户端 body 读取
+# ReqTimeOut=60000
 
-# Block Response Status Code Default: 403
+# 检测连接池大小，默认 9，必须为正数
+# DetectConn=9
+
+# 默认保留空闲连接心跳；仅在不需要 SDK 连接保活时关闭
+# DisableHeartbeat=false
+
+# 阻断响应状态码，默认 403
 # SafelineDetectBlockCode=403
 
 [log]
-# Default: safeline_waf
-# LogPrefix=safeline_waf 
-
-# Default: ../log
-# LogDir=..log
-
-# Default: NEXTHOUR
+# LogPrefix=safeline_waf
+# LogDir=../log
 # RotateWhen=NEXTHOUR
-
-# Default: 24
 # BackUpCount=24
 ```
 
-## 使用步骤
-需要先准备好 BFE 项目源码，并按照如下步骤将代码与配置文件放入 BFE 源码的指定目录。
+## 检测行为
 
-1. 移动 mod_safeline_waf_detection 目录至 bfe/bfe_modules
-2. 在 bfe/conf 下创建 mod_safeline_waf_detection 目录，并移动 mod_safeline_waf_detection.conf 文件至 bfe/conf/mod_safeline_waf_detection 目录中，修改配置文件中的 SafelineAddress 为 WAF 检测服务地址
-3. 向 bfe/bfe_modules/bfe_modules.go 中的 moduleList 添加 ModuleSafelineWaf 初始化
-  - mod_safeline_waf_detection.NewModuleSafelineWaf()
-4. 向 bfe/conf/bfe.conf 中 [Server] 添加 ModuleSafelineWaf 配置
-  - Modules = mod_safeline_waf_detection
-5. 构建/启动bfe
+- 当前模块仅调用请求检测；检测端初始化会预建全部连接，失败则终止模块初始化。
+- 请求检测同步执行，取池、内置拨号及 WAF 读写支持取消，检测结束后再释放请求资源。
+- 请求沿用 ReqTimeOut 配置；内置拨号默认 3 秒，单条心跳默认 3 秒。
+- DisableHeartbeat=true 停止后续心跳检查，已经开始的检查仍受 SDK 超时约束。
+- 缺失或冲突的检测判定返回错误；检测错误时按原有策略继续转发，不伪造攻击判定。
+- 保留全量 body 检测，未新增 body 或协议大小上限；转发原文和原始 body 的 Close 责任保留。
+- 已解码的 body 直接交给 SDK，避免再次解析 chunked framing。
+- Scheme 来自接入 TLS 状态；HTTP 协议版本、客户端地址和可用的本地连接地址分别填充。
+- 阻断时默认返回 HTTP 403，响应体包含 safeline-event-id，可用于定位 WAF 攻击日志。
+
+## 验证
+
+本仓库可独立执行：
+
+```sh
+go test -race ./...
+```
+
+复制接入时，在 BFE 主工程中执行：
+
+```sh
+go test -race ./bfe_modules/mod_safeline_waf_detection/...
+```
+
+模块回归覆盖超时后恢复、body 原文与 Close 责任、chunked body 和 HTTP/2 TLS/IPv6 元数据。
+连接池、协议和 SDK 生命周期测试统一由 t1k-go 仓库维护。

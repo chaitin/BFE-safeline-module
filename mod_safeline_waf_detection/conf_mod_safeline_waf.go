@@ -20,6 +20,7 @@ type ConfModSafelineWaf struct {
 		ReqTimeOut              int    // safeline waf request timeout limit
 		SafelineDetectBlockCode int    // safeline return status code when detect blocked
 		DetectConn              int    // detect connection number with detector-srv
+		DisableHeartbeat        bool   // disable SDK idle-connection heartbeats
 	}
 
 	Log access_log.LogConfig
@@ -49,9 +50,15 @@ func ConfLoad(filePath string, confRoot string) (*ConfModSafelineWaf, *SafelineW
 	if cfg.Basic.DetectConn == 0 {
 		cfg.Basic.DetectConn = DefaultDetectConnNumber
 	}
+	if cfg.Basic.DetectConn < 0 {
+		return nil, nil, fmt.Errorf("DetectConn must be positive")
+	}
 
 	if cfg.Basic.ReqTimeOut == 0 {
 		cfg.Basic.ReqTimeOut = 60000 // 60 seconds
+	}
+	if cfg.Basic.ReqTimeOut < 0 {
+		return nil, nil, fmt.Errorf("ReqTimeOut must be positive")
 	}
 
 	if cfg.Basic.SafelineDetectBlockCode == 0 {
