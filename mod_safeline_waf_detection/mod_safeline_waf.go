@@ -69,7 +69,6 @@ func (m *ModuleSafelineWaf) Init(cbs *bfe_module.BfeCallbacks, whs *web_monitor.
 		m.logger.log.Error("[Error] Can't init waf module, connect error: %s", err.Error())
 		return nil
 	}
-	m.snServer.SetHeartbeatEnabled(!m.conf.Basic.DisableHeartbeat)
 	// Preserve eager startup: establish every configured connection before
 	// registering the detection callback, using a bounded serial dial budget.
 	warmupCtx, cancelWarmup := context.WithTimeout(context.Background(), t1k.DefaultConnectTimeout*time.Duration(m.conf.Basic.DetectConn))

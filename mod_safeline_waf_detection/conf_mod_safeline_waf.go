@@ -20,7 +20,6 @@ type ConfModSafelineWaf struct {
 		ReqTimeOut              int    // safeline waf request timeout limit
 		SafelineDetectBlockCode int    // safeline return status code when detect blocked
 		DetectConn              int    // detect connection number with detector-srv
-		DisableHeartbeat        bool   // disable SDK idle-connection heartbeats
 	}
 
 	Log access_log.LogConfig

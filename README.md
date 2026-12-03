@@ -16,7 +16,7 @@ Go 不会继承依赖模块的 replace，因此在 BFE 主工程中先添加与�
 相同的 t1k-go 远端替换规则，再引入本模块：
 
 ```sh
-go mod edit -replace=github.com/chaitin/t1k-go=github.com/sanWenyua/t1k-go@v0.0.0-20261202103820-7cf542cd4917
+go mod edit -replace=github.com/chaitin/t1k-go=github.com/sanWenyua/t1k-go@v0.0.0-20261203074629-1a3e0988c1ef
 go get github.com/chaitin/BFE-safeline-module/mod_safeline_waf_detection@codex/fix-sdk-lifecycle
 ```
 
@@ -59,9 +59,6 @@ SafelineAddress="127.0.0.1:8000"
 # 检测连接池大小，默认 9，必须为正数
 # DetectConn=9
 
-# 默认保留空闲连接心跳；仅在不需要 SDK 连接保活时关闭
-# DisableHeartbeat=false
-
 # 阻断响应状态码，默认 403
 # SafelineDetectBlockCode=403
 
@@ -76,8 +73,8 @@ SafelineAddress="127.0.0.1:8000"
 
 - 当前模块仅调用请求检测；检测端初始化会预建全部连接。连接失败时记录错误、清理连接并跳过 WAF 回调注册，BFE 继续启动，沿用原启动策略；该次启动不会自动恢复 WAF。
 - 请求检测同步执行，取池、内置拨号及 WAF 读写支持取消，检测结束后再释放请求资源。
-- 请求沿用 ReqTimeOut 配置；内置拨号默认 3 秒，单条心跳默认 3 秒。
-- DisableHeartbeat=true 停止后续心跳检查，已经开始的检查仍受 SDK 超时约束。
+- 请求沿用 ReqTimeOut 配置；内置拨号默认 3 秒，业务连接池不再发送定时心跳。
+- 复用连接写失败且本次累计写出 0 字节时，SDK 在原总超时内重连并尝试一次；已写出任何数据或读取响应失败时直接返回错误，避免重复检测。
 - 缺失或冲突的检测判定返回错误；检测错误时按原有策略继续转发，不伪造攻击判定。
 - 保留全量 body 检测，未新增 body 或协议大小上限；转发原文和原始 body 的 Close 责任保留。
 - 已解码的 body 直接交给 SDK，避免再次解析 chunked framing。

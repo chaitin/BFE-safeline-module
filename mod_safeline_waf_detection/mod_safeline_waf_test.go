@@ -308,7 +308,7 @@ func adapterConfig(t *testing.T, address string, connections int) string {
 	if err := os.MkdirAll(confDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	config := fmt.Sprintf("[basic]\nSafelineAddress=%q\nDetectConn=%d\nDisableHeartbeat=true\n[log]\nLogPrefix=safeline_waf\nLogDir=%q\nRotateWhen=NEXTHOUR\nBackUpCount=1\n", address, connections, filepath.Join(root, "log"))
+	config := fmt.Sprintf("[basic]\nSafelineAddress=%q\nDetectConn=%d\n[log]\nLogPrefix=safeline_waf\nLogDir=%q\nRotateWhen=NEXTHOUR\nBackUpCount=1\n", address, connections, filepath.Join(root, "log"))
 	if err := os.WriteFile(filepath.Join(confDir, ModSafelineWaf+".conf"), []byte(config), 0644); err != nil {
 		t.Fatal(err)
 	}

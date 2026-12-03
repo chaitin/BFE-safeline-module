@@ -21,4 +21,4 @@ require (
 	gopkg.in/warnings.v0 v0.1.2 // indirect
 )
 
-replace github.com/chaitin/t1k-go => github.com/sanWenyua/t1k-go v0.0.0-20261202103820-7cf542cd4917
+replace github.com/chaitin/t1k-go => github.com/sanWenyua/t1k-go v0.0.0-20261203074629-1a3e0988c1ef
