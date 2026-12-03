@@ -16,7 +16,7 @@ Go 不会继承依赖模块的 replace，因此在 BFE 主工程中先添加与�
 相同的 t1k-go 远端替换规则，再引入本模块：
 
 ```sh
-go mod edit -replace=github.com/chaitin/t1k-go=github.com/sanWenyua/t1k-go@v0.0.0-20261203080447-3d0afe94d6d9
+go mod edit -replace=github.com/chaitin/t1k-go=github.com/sanWenyua/t1k-go@v0.0.0-20261203084035-020526830e11
 go get github.com/chaitin/BFE-safeline-module/mod_safeline_waf_detection@codex/fix-sdk-lifecycle
 ```
 
