@@ -120,14 +120,19 @@ func (m *ModuleSafelineWaf) detection(req *bfe_basic.Request) (int, *bfe_http.Re
 	originalBody := req.HttpRequest.Body
 	var length int64
 	if originalBody != nil {
-		length, err = io.Copy(reqBody, originalBody)
+		var input io.Reader = originalBody
+		if m.conf.Basic.MaxDetectBodySize > 0 {
+			input = io.LimitReader(originalBody, m.conf.Basic.MaxDetectBodySize)
+		}
+		length, err = io.Copy(reqBody, input)
 	}
 
 	// rewrite request body
 	defer func() {
 		var tmpBody bytes.Buffer
 		tmpBody.Write(reqBody.Bytes())
-		// Retain unread bytes after an input error and the original Close owner.
+		// Retain unread bytes after bounded detection or an input error,
+		// and preserve the original Close owner.
 		var remaining io.Reader = &tmpBody
 		if originalBody != nil {
 			remaining = io.MultiReader(&tmpBody, originalBody)
@@ -146,6 +151,7 @@ func (m *ModuleSafelineWaf) detection(req *bfe_basic.Request) (int, *bfe_http.Re
 		m.detectData.detail.ReqFailureCount.Inc(1) // failure req count +1
 		return action, nil
 	}
+	reqParam.MaxBodySize = uint32(m.conf.Basic.MaxDetectBodySize)
 
 	res, err = m.safelineDetect(reqParam)
 	if err != nil {

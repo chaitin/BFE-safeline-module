@@ -140,11 +140,17 @@ type adapterWAFState struct {
 	active    int64
 	created   int64
 	firstDone chan struct{}
+	messages  chan adapterWAFMessage
+}
+
+type adapterWAFMessage struct {
+	header string
+	body   string
 }
 
 func adapterModule(t *testing.T, silentFirst bool) (*ModuleSafelineWaf, *adapterWAFState) {
 	t.Helper()
-	state := &adapterWAFState{firstDone: make(chan struct{})}
+	state := &adapterWAFState{firstDone: make(chan struct{}), messages: make(chan adapterWAFMessage, 16)}
 	server, err := t1k.NewFromSocketFactoryWithPoolSize(func() (net.Conn, error) {
 		client, peer := net.Pipe()
 		index := atomic.AddInt64(&state.created, 1)
@@ -157,14 +163,28 @@ func adapterModule(t *testing.T, silentFirst bool) (*ModuleSafelineWaf, *adapter
 					close(state.firstDone)
 				}
 			}()
+			message := adapterWAFMessage{}
 			for {
 				section, err := protocol.ReadFullSection(peer)
 				if err != nil {
 					return
 				}
+				if tag := section.Header().Tag.Strip(); tag == protocol.TAG_HEADER || tag == protocol.TAG_BODY {
+					var data bytes.Buffer
+					if err := section.WriteBody(&data); err != nil {
+						return
+					}
+					if tag == protocol.TAG_HEADER {
+						message.header = data.String()
+					} else {
+						message.body = data.String()
+					}
+				}
 				if !section.Header().Tag.IsLast() {
 					continue
 				}
+				state.messages <- message
+				message = adapterWAFMessage{}
 				if silentFirst && index == 1 {
 					io.Copy(io.Discard, peer)
 					return
@@ -266,6 +286,67 @@ func TestDetectionAcceptsNilBody(t *testing.T) {
 	req.HttpRequest.Body.Close()
 }
 
+func TestDetectionBodyLimitBoundsPreReadAndPreservesForwarding(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		limit   int64
+		body    string
+		want    string
+		chunked bool
+	}{
+		{name: "unlimited", body: "prefix-suffix", want: "prefix-suffix"},
+		{name: "truncated", limit: 6, body: "prefix-suffix", want: "prefix"},
+		{name: "exact", limit: 6, body: "prefix", want: "prefix"},
+		{name: "short", limit: 6, body: "pre", want: "pre"},
+		{name: "chunked", limit: 6, body: "prefix-suffix", want: "prefix", chunked: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m, state := adapterModule(t, false)
+			m.conf.Basic.MaxDetectBodySize = test.limit
+			source := strings.NewReader(test.body)
+			original := &adapterTrackedBody{Reader: source}
+			req := adapterRequest(test.body)
+			req.HttpRequest.Body = original
+			if test.chunked {
+				req.HttpRequest.ContentLength = -1
+				req.HttpRequest.TransferEncoding = []string{"chunked"}
+				req.HttpRequest.Header.Del("Content-Length")
+			}
+			originalLength := req.HttpRequest.Header.Get("Content-Length")
+			detectionLength := originalLength
+			if test.chunked {
+				detectionLength = strconv.Itoa(len(test.want))
+			}
+			action, response := m.detection(req)
+			if action != bfe_module.BfeHandlerGoOn || response != nil {
+				t.Fatalf("action=%d response=%+v", action, response)
+			}
+			if source.Len() != len(test.body)-len(test.want) {
+				t.Fatalf("BFE pre-read beyond detection limit: unread=%d", source.Len())
+			}
+			select {
+			case message := <-state.messages:
+				if message.body != test.want || !strings.Contains(message.header, "Content-Length: "+detectionLength+"\r\n") {
+					t.Fatalf("WAF received body=%q header=%q", message.body, message.header)
+				}
+			default:
+				t.Fatal("body was not submitted for detection")
+			}
+			if original.closed != 0 || req.HttpRequest.Header.Get("Content-Length") != originalLength {
+				t.Fatal("detection changed forwarding headers or closed the input")
+			}
+			forwarded, err := io.ReadAll(req.HttpRequest.Body)
+			if err != nil || string(forwarded) != test.body {
+				t.Fatalf("forwarded=%q err=%v", forwarded, err)
+			}
+			req.HttpRequest.Body.Close()
+			if original.closed != 1 {
+				t.Fatalf("original closes=%d", original.closed)
+			}
+		})
+	}
+}
+
 var adapterInputError = errors.New("input interrupted")
 
 type adapterPartialBody struct{ stage, closed int }
@@ -313,6 +394,42 @@ func adapterConfig(t *testing.T, address string, connections int) string {
 		t.Fatal(err)
 	}
 	return root
+}
+
+func TestMaxDetectBodySizeConfiguration(t *testing.T) {
+	for _, test := range []struct {
+		size int64
+		ok   bool
+	}{
+		{size: 0, ok: true},
+		{size: 1048576, ok: true},
+		{size: 4294967295, ok: true},
+		{size: -1},
+		{size: 4294967296},
+	} {
+		t.Run(strconv.FormatInt(test.size, 10), func(t *testing.T) {
+			root := adapterConfig(t, "127.0.0.1:8000", 1)
+			path := filepath.Join(root, ModSafelineWaf, ModSafelineWaf+".conf")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config := strings.Replace(string(data), "[basic]\n", fmt.Sprintf("[basic]\nMaxDetectBodySize=%d\n", test.size), 1)
+			if err := os.WriteFile(path, []byte(config), 0644); err != nil {
+				t.Fatal(err)
+			}
+			cfg, logger, err := ConfLoad(path, root)
+			if test.ok {
+				if err != nil || cfg.Basic.MaxDetectBodySize != test.size {
+					t.Fatalf("cfg=%+v err=%v", cfg, err)
+				}
+				logger.log.Close()
+			} else if err == nil {
+				logger.log.Close()
+				t.Fatal("invalid body limit accepted")
+			}
+		})
+	}
 }
 func TestInitWarmsEveryConfiguredConnection(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

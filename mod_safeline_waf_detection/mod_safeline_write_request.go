@@ -44,14 +44,19 @@ func WriteDetectionRequest(req *bfe_basic.Request, reqBody *bytes.Buffer, _ *byt
 		headers = make(http.Header)
 	}
 	headers.Del("Transfer-Encoding")
+	contentLength := int64(reqBody.Len())
+	if incoming.ContentLength > contentLength {
+		// Bounded detection must not disguise the known full request length.
+		contentLength = incoming.ContentLength
+	}
 	if reqBody.Len() > 0 || incoming.ContentLength != 0 || len(incoming.TransferEncoding) > 0 {
-		headers.Set("Content-Length", strconv.Itoa(reqBody.Len()))
+		headers.Set("Content-Length", strconv.FormatInt(contentLength, 10))
 	}
 	realReq := &http.Request{
 		Method: incoming.Method, URL: requestURL, Proto: incoming.Proto,
 		ProtoMajor: incoming.ProtoMajor, ProtoMinor: incoming.ProtoMinor,
 		Host: host, Header: headers, RemoteAddr: incoming.RemoteAddr,
-		RequestURI: incoming.RequestURI, ContentLength: int64(reqBody.Len()),
+		RequestURI: incoming.RequestURI, ContentLength: contentLength,
 		Body: ioutil.NopCloser(bytes.NewReader(reqBody.Bytes())),
 	}
 	detectCtx := detection.New()

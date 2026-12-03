@@ -16,7 +16,7 @@ Go 不会继承依赖模块的 replace，因此在 BFE 主工程中先添加与�
 相同的 t1k-go 远端替换规则，再引入本模块：
 
 ```sh
-go mod edit -replace=github.com/chaitin/t1k-go=github.com/sanWenyua/t1k-go@v0.0.0-20261203074629-1a3e0988c1ef
+go mod edit -replace=github.com/chaitin/t1k-go=github.com/sanWenyua/t1k-go@v0.0.0-20261203080447-3d0afe94d6d9
 go get github.com/chaitin/BFE-safeline-module/mod_safeline_waf_detection@codex/fix-sdk-lifecycle
 ```
 
@@ -59,6 +59,9 @@ SafelineAddress="127.0.0.1:8000"
 # 检测连接池大小，默认 9，必须为正数
 # DetectConn=9
 
+# 最大送检 body 字节数，默认 0 表示全量；例如 1048576 表示 1 MiB
+# MaxDetectBodySize=0
+
 # 阻断响应状态码，默认 403
 # SafelineDetectBlockCode=403
 
@@ -76,7 +79,8 @@ SafelineAddress="127.0.0.1:8000"
 - 请求沿用 ReqTimeOut 配置；内置拨号默认 3 秒，业务连接池不再发送定时心跳。
 - 复用连接写失败且本次累计写出 0 字节时，SDK 在原总超时内重连并尝试一次；已写出任何数据或读取响应失败时直接返回错误，避免重复检测。
 - 缺失或冲突的检测判定返回错误；检测错误时按原有策略继续转发，不伪造攻击判定。
-- 保留全量 body 检测，未新增 body 或协议大小上限；转发原文和原始 body 的 Close 责任保留。
+- MaxDetectBodySize 默认 0，保持全量 body 检测；可设置为 1～4294967295 字节。正数限制 BFE 预读取和 SDK 送检长度，达到上限继续检测已读取内容，不自动拒绝请求或跳过检测。
+- 送检范围之外的 body 不参与检测。放行后按“已读取前缀＋剩余原始流”转发完整 body，保留转发 header、已知的原始 Content-Length 和原始 body 的 Close 责任；未新增协议响应大小上限。
 - 已解码的 body 直接交给 SDK，避免再次解析 chunked framing。
 - 检测 URL 根据原始 RequestURI 构造，前置 rewrite 不会改变 WAF 的 URI 检测对象；业务转发仍使用 BFE 重写后的 URL。
 - Scheme 来自接入 TLS 状态；HTTP 协议版本、客户端地址和可用的本地连接地址分别填充。
