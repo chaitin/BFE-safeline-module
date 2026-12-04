@@ -20,6 +20,7 @@ type ConfModSafelineWaf struct {
 		ReqTimeOut              int    // safeline waf request timeout limit
 		SafelineDetectBlockCode int    // safeline return status code when detect blocked
 		DetectConn              int    // detect connection number with detector-srv
+		MaxDetectBodySize       int64  // maximum detection body bytes; 0 reads the full body
 	}
 
 	Log access_log.LogConfig
@@ -49,9 +50,18 @@ func ConfLoad(filePath string, confRoot string) (*ConfModSafelineWaf, *SafelineW
 	if cfg.Basic.DetectConn == 0 {
 		cfg.Basic.DetectConn = DefaultDetectConnNumber
 	}
+	if cfg.Basic.DetectConn < 0 {
+		return nil, nil, fmt.Errorf("DetectConn must be positive")
+	}
 
 	if cfg.Basic.ReqTimeOut == 0 {
 		cfg.Basic.ReqTimeOut = 60000 // 60 seconds
+	}
+	if cfg.Basic.ReqTimeOut < 0 {
+		return nil, nil, fmt.Errorf("ReqTimeOut must be positive")
+	}
+	if cfg.Basic.MaxDetectBodySize < 0 || cfg.Basic.MaxDetectBodySize > int64(^uint32(0)) {
+		return nil, nil, fmt.Errorf("MaxDetectBodySize must be between 0 and 4294967295 bytes")
 	}
 
 	if cfg.Basic.SafelineDetectBlockCode == 0 {

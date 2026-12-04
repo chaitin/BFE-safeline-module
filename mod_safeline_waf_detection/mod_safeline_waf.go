@@ -2,11 +2,9 @@ package mod_safeline_waf_detection
 
 import (
 	"bytes"
-	"errors"
+	"context"
 	"fmt"
 	"io"
-	"io/ioutil"
-	"strconv"
 	"sync"
 	"time"
 
@@ -15,10 +13,9 @@ import (
 	bufio "github.com/bfenetworks/bfe/bfe_bufio"
 	"github.com/bfenetworks/bfe/bfe_http"
 	"github.com/bfenetworks/bfe/bfe_module"
-	"github.com/bfenetworks/bfe/bfe_modules/mod_safeline_waf_detection/pkg/detection"
-	"github.com/bfenetworks/bfe/bfe_modules/mod_safeline_waf_detection/pkg/gosnserver"
 	"github.com/bfenetworks/bfe/bfe_util/json"
-	"golang.org/x/net/context"
+	t1k "github.com/chaitin/t1k-go"
+	"github.com/chaitin/t1k-go/detection"
 )
 
 const (
@@ -31,7 +28,7 @@ type ModuleSafelineWaf struct {
 	name       string
 	conf       *ConfModSafelineWaf
 	logger     *SafelineWafLogger
-	snServer   *gosnserver.Server
+	snServer   *t1k.Server
 	detectData *DetectData
 	bufPool    *sync.Pool
 }
@@ -68,14 +65,27 @@ func (m *ModuleSafelineWaf) Init(cbs *bfe_module.BfeCallbacks, whs *web_monitor.
 	}
 
 	// init go snserver (detect server)
-	if m.snServer, err = gosnserver.NewWithPoolSize(m.conf.Basic.SafelineAddress, m.conf.Basic.DetectConn); err != nil {
+	if m.snServer, err = t1k.NewWithPoolSize(m.conf.Basic.SafelineAddress, m.conf.Basic.DetectConn); err != nil {
 		m.logger.log.Error("[Error] Can't init waf module, connect error: %s", err.Error())
+		return nil
+	}
+	// Preserve eager startup: establish every configured connection before
+	// registering the detection callback, using a bounded serial dial budget.
+	warmupCtx, cancelWarmup := context.WithTimeout(context.Background(), t1k.DefaultConnectTimeout*time.Duration(m.conf.Basic.DetectConn))
+	err = m.snServer.Warmup(warmupCtx)
+	cancelWarmup()
+	if err != nil {
+		_ = m.snServer.Shutdown(context.Background())
+		m.logger.log.Error("[Error] Can't init waf module, connect error: %s", err.Error())
+		// Preserve startup fail-open: do not register WAF callbacks when the
+		// detector is unavailable, but allow BFE's other modules to start.
 		return nil
 	}
 	m.logger.log.Info("module safeline init with %d detection connection", m.conf.Basic.DetectConn)
 
 	// add HandleAfterLocation callback
 	if err = cbs.AddFilter(bfe_module.HandleAfterLocation, m.detection); err != nil {
+		_ = m.snServer.Shutdown(context.Background())
 		m.logger.log.Error("[Error] add filter HandleForward error %s", err.Error())
 		return fmt.Errorf("%s.Init():AddFilter(bfe_module.HandleForward): %s", m.name, err.Error())
 	}
@@ -83,6 +93,7 @@ func (m *ModuleSafelineWaf) Init(cbs *bfe_module.BfeCallbacks, whs *web_monitor.
 	// register monitor handler for safeline waf
 	err = web_monitor.RegisterHandlers(whs, web_monitor.WebHandleMonitor, m.detectData.MonitorHandlers())
 	if err != nil {
+		_ = m.snServer.Shutdown(context.Background())
 		m.logger.log.Error("[Error] register WebHandleMonitor error %s", err.Error())
 		return fmt.Errorf("%s.Init():RegisterHandlers(m.monitorHandlers): %s", m.name, err.Error())
 	}
@@ -106,13 +117,27 @@ func (m *ModuleSafelineWaf) detection(req *bfe_basic.Request) (int, *bfe_http.Re
 	defer m.bufPool.Put(reqBody)
 	defer reqBody.Reset()
 
-	length, err := io.Copy(reqBody, req.HttpRequest.Body)
+	originalBody := req.HttpRequest.Body
+	var length int64
+	if originalBody != nil {
+		var input io.Reader = originalBody
+		if m.conf.Basic.MaxDetectBodySize > 0 {
+			input = io.LimitReader(originalBody, m.conf.Basic.MaxDetectBodySize)
+		}
+		length, err = io.Copy(reqBody, input)
+	}
 
 	// rewrite request body
 	defer func() {
 		var tmpBody bytes.Buffer
-		io.Copy(&tmpBody, reqBody)
-		req.HttpRequest.Body = ioutil.NopCloser(&tmpBody)
+		tmpBody.Write(reqBody.Bytes())
+		// Retain unread bytes after bounded detection or an input error,
+		// and preserve the original Close owner.
+		var remaining io.Reader = &tmpBody
+		if originalBody != nil {
+			remaining = io.MultiReader(&tmpBody, originalBody)
+		}
+		req.HttpRequest.Body = &replayRequestBody{Reader: remaining, original: originalBody}
 	}()
 
 	if err != nil {
@@ -120,23 +145,23 @@ func (m *ModuleSafelineWaf) detection(req *bfe_basic.Request) (int, *bfe_http.Re
 		return action, nil
 	}
 
-	detectBody := m.bufPool.Get().(*bytes.Buffer)
-	reqParam, err = WriteDetectionRequest(req, reqBody, detectBody)
+	reqParam, err = WriteDetectionRequest(req, reqBody, nil)
 	if err != nil {
-		detectBody.Reset()
-		m.bufPool.Put(detectBody)
 		m.logger.log.Error("[Error] safeline join detection param error: %s", err.Error())
 		m.detectData.detail.ReqFailureCount.Inc(1) // failure req count +1
 		return action, nil
 	}
+	reqParam.MaxBodySize = uint32(m.conf.Basic.MaxDetectBodySize)
 
 	res, err = m.safelineDetect(reqParam)
-	// release buffer
-	detectBody.Reset()
-	m.bufPool.Put(detectBody)
-	if err != nil || res == nil {
+	if err != nil {
 		m.logger.log.Error("[Error] safeline detect error: %s", err.Error())
 		m.detectData.detail.ReqFailureCount.Inc(1) // failure req count +1
+		return action, nil
+	}
+	if res == nil {
+		m.logger.log.Error("[Error] safeline detect returned no result")
+		m.detectData.detail.ReqFailureCount.Inc(1)
 		return action, nil
 	}
 
@@ -155,43 +180,34 @@ func (m *ModuleSafelineWaf) detection(req *bfe_basic.Request) (int, *bfe_http.Re
 
 // safelineDetect safeline waf detection
 func (m *ModuleSafelineWaf) safelineDetect(req *detection.HttpRequest) (*detection.Result, error) {
-	var (
-		err         error
-		result      *detection.Result
-		ch          = make(chan struct{}, 1)
-		ctx, cancel = context.WithTimeout(context.Background(), time.Duration(m.conf.Basic.ReqTimeOut)*time.Millisecond)
-	)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(m.conf.Basic.ReqTimeOut)*time.Millisecond)
 	defer cancel()
-
-	go func() {
-		defer close(ch)
-		m.detectData.detail.DetectionCount.Inc(1) // total req count +1
-		startTime := time.Now()
-		if result, err = m.snServer.DetectRequest(ctx, req); err != nil {
-			m.calculateReqTime(startTime)
-			return
-		}
-		m.calculateReqTime(startTime)
-		ch <- struct{}{}
-	}()
-
-	select {
-	case <-ctx.Done(): // error one of timeout and detect api error
-		if err != nil {
-			return nil, err
-		}
-		return nil, errors.New("request detect timeout")
-	case <-ch:
-		return result, err
-	}
+	m.detectData.detail.DetectionCount.Inc(1)
+	startTime := time.Now()
+	defer m.calculateReqTime(startTime)
+	return m.snServer.DetectRequestWithContext(ctx, req)
 }
 
 // calculateReqTime calculate safeline waf detect avaTime
 func (m *ModuleSafelineWaf) calculateReqTime(startTime time.Time) {
-	cost, _ := strconv.ParseFloat(fmt.Sprintf("%.5f", float64(time.Since(startTime)/time.Second)), 64)
+	cost := time.Since(startTime).Seconds()
+	m.detectData.mu.Lock()
+	defer m.detectData.mu.Unlock()
 	m.detectData.TotalReqTime += cost
 	totalDetectCount := m.detectData.detail.DetectionCount.Get()
 	m.detectData.AvaReqTime = fmt.Sprintf("%.5f", m.detectData.TotalReqTime/float64(totalDetectCount))
+}
+
+type replayRequestBody struct {
+	io.Reader
+	original io.Closer
+}
+
+func (b *replayRequestBody) Close() error {
+	if b.original != nil {
+		return b.original.Close()
+	}
+	return nil
 }
 
 // initResponseHeader init bfe_http response header

@@ -2,9 +2,11 @@ package mod_safeline_waf_detection
 
 import (
 	"github.com/baidu/go-lib/web-monitor/metrics"
+	"sync"
 )
 
 type DetectData struct {
+	mu           sync.RWMutex
 	name         string
 	metrics      metrics.Metrics
 	detail       DetectDataDetail
@@ -37,7 +39,9 @@ func (d *DetectData) MonitorHandlers() map[string]interface{} {
 
 func (d *DetectData) getState(params map[string][]string) ([]byte, error) {
 	s := d.metrics.GetAll()
+	d.mu.RLock()
 	s.StateData["AVA_REQ_TIME"] = d.AvaReqTime
+	d.mu.RUnlock()
 	return s.Format(params)
 }
 
