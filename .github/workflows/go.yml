@@ -1,6 +1,9 @@
-name: Go
+name: CI and release
 
 on: [push, pull_request]
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -14,3 +17,49 @@ jobs:
         with:
           go-version: ${{ matrix.go-version }}
       - run: go test -race ./...
+
+  package:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package plugin
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" == v* ]]; then
+            python3 scripts/package_release.py --tag "$GITHUB_REF_NAME"
+          else
+            python3 scripts/package_release.py
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin-release
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: plugin-release
+          path: dist
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              "dist/BFE-safeline-module-${RELEASE_TAG}.tar.gz" dist/SHA256SUMS --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              "dist/BFE-safeline-module-${RELEASE_TAG}.tar.gz" dist/SHA256SUMS \
+              --verify-tag --title "BFE SafeLine module ${RELEASE_TAG}" \
+              --notes-file dist/RELEASE_NOTES.md
+          fi

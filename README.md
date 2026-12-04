@@ -21,7 +21,7 @@ go mod edit -replace=golang.org/x/xerrors=golang.org/x/xerrors@v0.0.0-2020080418
 安装插件：
 
 ```sh
-go get github.com/chaitin/BFE-safeline-module/mod_safeline_waf_detection@latest
+go get github.com/chaitin/BFE-safeline-module/mod_safeline_waf_detection@v1.0.0
 ```
 
 在 `bfe_modules/bfe_modules.go` 中添加 import：
@@ -113,3 +113,25 @@ go test -race ./...
 ```
 
 正式版本的改动及原因见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 发布与下载
+
+在 [GitHub Releases](https://github.com/chaitin/BFE-safeline-module/releases) 下载插件发布包及校验文件：
+
+- `BFE-safeline-module-v1.0.0.tar.gz`：插件源码、配置示例、go.mod/go.sum、README 和 CHANGELOG，不包含完整 BFE 二进制。
+- `SHA256SUMS`：压缩包的 SHA256 校验值。
+
+```sh
+sha256sum -c SHA256SUMS
+tar -xzf BFE-safeline-module-v1.0.0.tar.gz
+```
+
+维护者发布时，先在 CHANGELOG 中记录对应版本及改动原因，再推送同版本 tag：
+
+```sh
+git tag -a v1.0.0 -m "Release v1.0.0"
+git push origin v1.0.0
+```
+
+CI 会先执行 Go 1.16、1.17、1.20 的 race 测试，再打包并上传对应 GitHub Release，发布说明取自 CHANGELOG 的对应版本。
+普通分支和 PR 也会测试、打包，可从 Actions 的 `plugin-release` artifact 检查发布内容，不会创建 Release。
